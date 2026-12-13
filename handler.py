@@ -26,13 +26,8 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
-import cv2
-import numpy as np
 import runpod
-import torch
 
-DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
-GPU_NAME = torch.cuda.get_device_name(0) if torch.cuda.is_available() else "CPU"
 GVHMR_DIR = Path(os.environ.get("GVHMR_DIR", "/app/GVHMR"))
 CKPT_ROOT = GVHMR_DIR / "inputs" / "checkpoints"
 
@@ -44,6 +39,17 @@ _FAST_LOAD_ERROR: Optional[str] = None
 _GVHMR_PREP_DONE = False
 _GVHMR_READY = False
 _GVHMR_STATUS_MSG = "Not initialized yet"
+
+
+def _get_device_and_gpu() -> Tuple[str, str]:
+    try:
+        import torch
+
+        if torch.cuda.is_available():
+            return "cuda", torch.cuda.get_device_name(0)
+        return "cpu", "CPU"
+    except Exception as exc:
+        return "cpu", f"CPU (torch import error: {exc})"
 
 
 def _is_safe_https_url(url: str) -> bool:
@@ -227,10 +233,11 @@ def _ensure_fast_models() -> Tuple[Any, Any, Optional[str]]:
         return _YOLO_POSE, _MP_POSE, _FAST_LOAD_ERROR
 
     _FAST_MODELS_LOADED = True
+    device, gpu_name = _get_device_and_gpu()
     try:
         from ultralytics import YOLO
 
-        print(f"[Vestris RunPod Worker] Loading YOLOv8x-Pose on {GPU_NAME} ({DEVICE})...")
+        print(f"[Vestris RunPod Worker] Loading YOLOv8x-Pose on {gpu_name} ({device})...")
         _YOLO_POSE = YOLO("yolov8x-pose.pt")
     except Exception as exc:
         _FAST_LOAD_ERROR = f"YOLO load failed: {exc}"
@@ -256,9 +263,9 @@ def _ensure_fast_models() -> Tuple[Any, Any, Optional[str]]:
 
 
 def _smpl24_to_mp33(
-    joints_global: np.ndarray,
-    joints_incam: np.ndarray,
-    K: Optional[np.ndarray],
+    joints_global: Any,
+    joints_incam: Any,
+    K: Optional[Any],
     vw: int,
     vh: int,
 ) -> Tuple[List[Dict[str, float]], List[Dict[str, float]]]:
@@ -300,7 +307,7 @@ def _smpl24_to_mp33(
     cx = float(K[0, 2]) if K is not None else vw * 0.5
     cy = float(K[1, 2]) if K is not None else vh * 0.5
 
-    def _proj(pt3: np.ndarray) -> Tuple[float, float, float]:
+    def _proj(pt3: Any) -> Tuple[float, float, float]:
         z = max(0.25, float(pt3[2]))
         u = (fx * float(pt3[0]) / z + cx) / max(1, vw)
         v = (fy * float(pt3[1]) / z + cy) / max(1, vh)
@@ -345,6 +352,9 @@ def _run_gvhmr_video(
 ) -> Dict[str, Any]:
     """Run official ZJU3DV GVHMR inference and extract exact world-grounded SMPL 3D joints."""
     import smplx
+    import torch
+
+    _, gpu_name = _get_device_and_gpu()
 
     with tempfile.TemporaryDirectory() as out_dir:
         cmd = [
@@ -435,7 +445,7 @@ def _run_gvhmr_video(
         return {
             "ok": True,
             "engine": "GVHMR Pro (SMPL-X + ViTPose-Huge + HMR2)",
-            "gpu": GPU_NAME,
+            "gpu": gpu_name,
             "durationSec": round(duration_sec, 3),
             "aspect": round(vw / max(1, vh), 4),
             "fps": round(n_frames / duration_sec, 2),
@@ -515,6 +525,9 @@ def _run_fast_gpu_video(
     target_fps: float,
     outline: Optional[Dict[str, Any]],
 ) -> Dict[str, Any]:
+    import cv2
+
+    device, gpu_name = _get_device_and_gpu()
     yolo_pose, mp_pose, load_err = _ensure_fast_models()
     if yolo_pose is None and mp_pose is None:
         raise RuntimeError(load_err or "No fast GPU pose model available.")
@@ -565,7 +578,7 @@ def _run_fast_gpu_video(
 
         if yolo_pose is not None:
             try:
-                y_res = yolo_pose.predict(bgr, device=DEVICE, verbose=False, conf=0.30)
+                y_res = yolo_pose.predict(bgr, device=device, verbose=False, conf=0.30)
             except Exception:
                 y_res = yolo_pose.predict(bgr, device="cpu", verbose=False, conf=0.30)
 
@@ -674,7 +687,7 @@ def _run_fast_gpu_video(
     return {
         "ok": True,
         "engine": "YOLOv8x-Pose + Heavy-3D-GPU (RunPod)",
-        "gpu": GPU_NAME,
+        "gpu": gpu_name,
         "durationSec": round(duration_sec, 3),
         "aspect": round(aspect, 4),
         "fps": round(len(frames_out) / max(0.5, duration_sec), 2),
@@ -687,6 +700,7 @@ def _run_fast_gpu_video(
 def handler(event: Dict[str, Any]) -> Dict[str, Any]:
     t0 = time.time()
     job_input = (event or {}).get("input") or {}
+    device, gpu_name = _get_device_and_gpu()
 
     if job_input.get("ping") is True:
         yolo_pose, mp_pose, load_err = _ensure_fast_models()
@@ -696,8 +710,8 @@ def handler(event: Dict[str, Any]) -> Dict[str, Any]:
         return {
             "ok": yolo_pose is not None,
             "mode": "runpod-serverless",
-            "gpu": GPU_NAME,
-            "device": DEVICE,
+            "gpu": gpu_name,
+            "device": device,
             "mediapipeReady": mp_pose is not None,
             "gvhmrConfigured": gvhmr_configured,
             "gvhmrReady": _GVHMR_READY,
@@ -721,6 +735,8 @@ def handler(event: Dict[str, Any]) -> Dict[str, Any]:
     outline = job_input.get("subjectOutline")
 
     try:
+        import cv2
+
         video_bytes = base64.b64decode(video_b64)
         with tempfile.NamedTemporaryFile(suffix=".mp4", delete=True) as tmp:
             tmp.write(video_bytes)
@@ -767,5 +783,5 @@ def handler(event: Dict[str, Any]) -> Dict[str, Any]:
 
 
 if __name__ == "__main__":
-    print(f"[Vestris Dual-Engine RunPod Worker] Starting listener on {GPU_NAME} ({DEVICE})...")
+    print("[Vestris Dual-Engine RunPod Worker] Starting RunPod Serverless listener...")
     runpod.serverless.start({"handler": handler})
