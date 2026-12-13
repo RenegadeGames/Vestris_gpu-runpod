@@ -17,23 +17,21 @@ RUN pip install --no-cache-dir "pip==24.3.1" "setuptools==75.8.2" "wheel==0.45.1
 COPY requirements.txt /app/requirements.txt
 RUN pip install --no-cache-dir --prefer-binary -r /app/requirements.txt
 
-# chumpy (pure Python) + prebuilt pytorch3d wheel ONLY (never stall compiling C++ from source)
-RUN pip install --no-cache-dir --no-build-isolation chumpy || true
-RUN pip install --no-cache-dir --only-binary=:all: pytorch3d -f https://dl.fbaipublicfiles.com/pytorch3d/packaging/wheels/py310_cu121_pyt231/download.html \
-    || pip install --no-cache-dir --only-binary=:all: pytorch3d -f https://dl.fbaipublicfiles.com/pytorch3d/packaging/wheels/py310_cu121_pyt230/download.html \
-    || true
+# chumpy (pure Python) + exact prebuilt pytorch3d wheel for Python 3.10 + CUDA 12.1 + PyTorch 2.3.1
+RUN pip install --no-cache-dir --no-build-isolation chumpy
+RUN pip install --no-cache-dir --only-binary=:all: pytorch3d -f https://dl.fbaipublicfiles.com/pytorch3d/packaging/wheels/py310_cu121_pyt231/download.html
 
-# Clone official ZJU3DV GVHMR repo (YOLOv8x + ViTPose-Huge + HMR2 + World-Grounded SMPL-X)
+# Clone and install official ZJU3DV GVHMR (YOLOv8x + ViTPose-Huge + 4D-Humans HMR2 + World-Grounded SMPL-X)
 RUN git clone --depth 1 https://github.com/zju3dv/GVHMR.git /app/GVHMR \
-    && pip install --no-cache-dir --no-deps -e /app/GVHMR || true
+    && pip install --no-cache-dir --no-deps -e /app/GVHMR
 
-# Pre-download YOLOv8x-Pose weights & verify CUDA torch + core imports at build time
-RUN python -c "import runpod, cv2, mediapipe as mp, torch, gdown, smplx; from ultralytics import YOLO; assert torch.version.cuda, 'CUDA torch overwritten'; assert hasattr(mp, 'solutions'), 'mediapipe.solutions missing'; YOLO('yolov8x-pose.pt'); print('[Vestris Fast Dual-Engine Build OK] torch=', torch.__version__, 'cuda=', torch.version.cuda, 'mp=', mp.__version__)"
+# Hard build-time verification that EVERY GVHMR Pro module & CUDA PyTorch import cleanly
+RUN python -c "import runpod, cv2, torch, pytorch3d, smplx, gdown; from hmr4d.model.gvhmr.gvhmr_pl_demo import DemoPL; from hmr4d.utils.preproc import Tracker, Extractor, VitPoseExtractor; from hmr4d.utils.smplx_utils import make_smplx; assert torch.version.cuda, 'CUDA torch overwritten'; print('[Vestris GVHMR Pro Build OK] torch=', torch.__version__, 'cuda=', torch.version.cuda)"
 
 COPY handler.py /app/handler.py
 
 # Smoke-test handler.py import at build time so worker NEVER boots unhealthy
-RUN python -c "import handler; assert callable(handler.handler); print('[Vestris Handler Import OK]')"
+RUN python -c "import handler; assert callable(handler.handler); print('[Vestris GVHMR Pro Handler OK]')"
 
 # CRITICAL: Clear any inherited base-image ENTRYPOINT so RunPod Serverless ALWAYS executes handler.py
 ENTRYPOINT []
