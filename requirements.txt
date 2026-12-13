@@ -1,0 +1,6 @@
+runpod>=1.7.0
+numpy>=1.26.0
+opencv-python-headless>=4.10.0
+ultralytics>=8.3.0
+mediapipe>=0.10.14
+scipy>=1.13.0
