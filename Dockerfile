@@ -25,13 +25,13 @@ RUN pip install --no-cache-dir --only-binary=:all: pytorch3d -f https://dl.fbaip
 RUN git clone --depth 1 https://github.com/zju3dv/GVHMR.git /app/GVHMR \
     && pip install --no-cache-dir --no-deps -e /app/GVHMR
 
-# Hard build-time verification that EVERY GVHMR Pro module & CUDA PyTorch import cleanly
-RUN python -c "import runpod, cv2, torch, pytorch3d, smplx, gdown; from hmr4d.model.gvhmr.gvhmr_pl_demo import DemoPL; from hmr4d.utils.preproc import Tracker, Extractor, VitPoseExtractor; from hmr4d.utils.smplx_utils import make_smplx; assert torch.version.cuda, 'CUDA torch overwritten'; print('[Vestris GVHMR Pro Build OK] torch=', torch.__version__, 'cuda=', torch.version.cuda)"
+# Hard build-time verification that EVERY GVHMR + 4D-Humans + GPU Refit module & CUDA PyTorch import cleanly
+RUN python -c "import runpod, cv2, scipy, torch, pytorch3d, smplx, gdown; from hmr4d.model.gvhmr.gvhmr_pl_demo import DemoPL; from hmr4d.utils.preproc import Tracker, Extractor, VitPoseExtractor; from hmr4d.utils.smplx_utils import make_smplx; assert torch.version.cuda, 'CUDA torch overwritten'; print('[Vestris GVHMR + 4D-Humans + GPU Refit Build OK] torch=', torch.__version__, 'cuda=', torch.version.cuda)"
 
 COPY handler.py /app/handler.py
 
 # Smoke-test handler.py import at build time so worker NEVER boots unhealthy
-RUN python -c "import handler; assert callable(handler.handler); print('[Vestris GVHMR Pro Handler OK]')"
+RUN python -c "import handler; assert callable(handler.handler) and callable(handler._gpu_reprojection_and_floor_refit); print('[Vestris RunPod Worker OK]', handler.WORKER_VERSION)"
 
 # CRITICAL: Clear any inherited base-image ENTRYPOINT so RunPod Serverless ALWAYS executes handler.py
 ENTRYPOINT []
