@@ -428,16 +428,30 @@ def _run_gvhmr_pro_inprocess(
 
     torch.cuda.empty_cache()
 
+    import numpy as np
+
     K_np = K_fullimg[0].cpu().numpy()
     n_frames = int(joints_global.shape[0])
+    # True gravity-locked studio floor from lowest 5th percentile of ankles/feet (SMPL joints 7,8,10,11)
+    foot_y = joints_global[:, [7, 8, 10, 11], 1]
+    y_floor = float(np.percentile(foot_y, 5))
+    x0 = float(joints_global[0, 0, 0])
+    z0 = float(joints_global[0, 0, 2])
+
     frames_out: List[Dict[str, Any]] = []
     for i in range(n_frames):
         img_lm, world_lm = _smpl24_to_mp33(joints_global[i], joints_incam[i], K_np, width, height)
+        pelvis_w = joints_global[i, 0]
         frames_out.append(
             {
                 "t": round(i / max(1, n_frames - 1), 5),
                 "timeSec": round(i / max(1.0, src_fps), 4),
                 "confidence": 0.98,
+                "pelvisWorld": [
+                    round(float(pelvis_w[0] - x0), 4),
+                    round(float(pelvis_w[1] - y_floor), 4),
+                    round(float(pelvis_w[2] - z0), 4),
+                ],
                 "imageLandmarks": img_lm,
                 "worldLandmarks": world_lm,
             }
